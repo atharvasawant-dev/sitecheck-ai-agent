@@ -1,0 +1,13 @@
+{
+  "name": "safe-site-auditor",
+  "version": "1.0.0",
+  "description": "SiteCheck Passive Auditor — local, safe, passive public website audit tool and dashboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "start:system-ca": "node --use-system-ca server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

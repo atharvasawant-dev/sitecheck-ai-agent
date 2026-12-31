@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Local, safe, passive website UI, UX, conversion, and technical hygiene auditor with n8n auto-discovery and batch auditing."
+    />
+    <title>SiteCheck Passive Auditor</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="site-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">SC</span>
+          <div>
+            <h1 class="brand-title">SiteCheck</h1>
+            <p class="brand-subtitle">Passive UI &amp; UX Auditor</p>
+          </div>
+        </div>
+        <div class="guardrail-pills" aria-label="Enforced safety guardrails">
+          <span class="pill pill-sky">robots.txt First</span>
+          <span class="pill pill-white">1 GET / Site</span>
+          <span class="pill pill-white">10s Timeout</span>
+          <span class="pill pill-mint">Zero PII</span>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section class="card audit-card" aria-label="Audit modes">
+          <div class="mode-tabs" role="tablist" aria-label="Choose audit mode">
+            <button
+              id="tab-single"
+              type="button"
+              role="tab"
+              class="mode-tab is-active"
+              aria-selected="true"
+              aria-controls="panel-single"
+              data-mode="single"
+            >
+              Single URL Audit
+            </button>
+            <button
+              id="tab-discover"
+              type="button"
+              role="tab"
+              class="mode-tab"
+              aria-selected="false"
+              aria-controls="panel-discover"
+              data-mode="discover"
+              tabindex="-1"
+            >
+              Auto-Find Leads <span class="tab-chip">n8n</span>
+            </button>
+            <button
+              id="tab-batch"
+              type="button"
+              role="tab"
+              class="mode-tab"
+              aria-selected="false"
+              aria-controls="panel-batch"
+              data-mode="batch"
+              tabindex="-1"
+            >
+              Batch Audit <span class="tab-chip">n8n</span>
+            </button>
+          </div>
+
+          <!-- Panel 1: Local Single URL Audit -->
+          <div id="panel-single" role="tabpanel" aria-labelledby="tab-single" class="tab-panel">
+            <div class="audit-card-head">
+              <h2>Audit UI, UX &amp; customer attraction</h2>
+              <p class="lead-copy">
+                Runs locally via <code>/api/audit</code> — ideal for single deep checks and sites
+                that block cloud IPs with WAF rules.
+              </p>
+            </div>
+
+            <form id="audit-form" class="audit-form" novalidate>
+              <label for="site-url" class="sr-only">Website URL</label>
+              <input
+                id="site-url"
+                name="url"
+                type="url"
+                class="url-input"
+                placeholder="https://example.com"
+                autocomplete="url"
+                spellcheck="false"
+                required
+              />
+              <button id="audit-btn" type="submit" class="btn btn-primary">
+                <span class="btn-label">Run Safe Audit</span>
+              </button>
+            </form>
+          </div>
+
+          <!-- Panel 2: n8n Auto-Find Leads -->
+          <div
+            id="panel-discover"
+            role="tabpanel"
+            aria-labelledby="tab-discover"
+            class="tab-panel"
+            hidden
+          >
+            <div class="audit-card-head">
+              <h2>Auto-Find Leads via OpenStreetMap</h2>
+              <p class="lead-copy">
+                Finds public business websites in your chosen niche &amp; city via the live n8n
+                Agent, skips social links and <code>robots.txt</code> opt-outs, and sorts weakest UI
+                first.
+              </p>
+            </div>
+
+            <form id="discover-form" class="discover-form" novalidate>
+              <div class="field-group field-grow">
+                <label for="discover-niche" class="field-label">Niche</label>
+                <input
+                  id="discover-niche"
+                  name="niche"
+                  type="text"
+                  class="url-input field-input"
+                  placeholder="dental clinic"
+                  required
+                />
+              </div>
+              <div class="field-group field-grow">
+                <label for="discover-city" class="field-label">City</label>
+                <input
+                  id="discover-city"
+                  name="city"
+                  type="text"
+                  class="url-input field-input"
+                  placeholder="Mumbai"
+                  required
+                />
+              </div>
+              <div class="field-group field-limit">
+                <label for="discover-limit" class="field-label">Limit (1–10)</label>
+                <input
+                  id="discover-limit"
+                  name="limit"
+                  type="number"
+                  min="1"
+                  max="10"
+                  value="5"
+                  class="url-input field-input"
+                  required
+                />
+              </div>
+              <button id="discover-btn" type="submit" class="btn btn-primary field-btn">
+                <span class="btn-label">Find &amp; Audit Leads</span>
+              </button>
+            </form>
+          </div>
+
+          <!-- Panel 3: n8n Batch Audit -->
+          <div
+            id="panel-batch"
+            role="tabpanel"
+            aria-labelledby="tab-batch"
+            class="tab-panel"
+            hidden
+          >
+            <div class="audit-card-head">
+              <h2>Batch Audit up to 10 URLs</h2>
+              <p class="lead-copy">
+                Paste one public URL per line. The n8n Agent pauses 2 seconds between sites, checks
+                <code>robots.txt</code> first, and returns leads sorted weakest UI first.
+              </p>
+            </div>
+
+            <form id="batch-form" class="batch-form" novalidate>
+              <div class="batch-label-row">
+                <label for="batch-urls" class="field-label">Website URLs (one per line, max 10)</label>
+                <span id="batch-count" class="count-chip">0 / 10 URLs</span>
+              </div>
+              <textarea
+                id="batch-urls"
+                name="urls"
+                class="batch-textarea"
+                rows="5"
+                spellcheck="false"
+                placeholder="https://example.com&#10;https://www.purvashare.com/"
+              ></textarea>
+              <div class="batch-actions">
+                <button id="batch-btn" type="submit" class="btn btn-primary">
+                  <span class="btn-label">Run Batch Audit</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <p class="meta-footnote">
+            User-Agent: <code>SafePublicSiteAuditor/1.0 (+passive-design-check)</code>
+          </p>
+        </section>
+
+        <div
+          id="status-banner"
+          class="status-banner"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+
+        <!-- Single URL Results Section -->
+        <section id="results-section" class="results-section" aria-label="Single audit results" hidden>
+          <div class="audited-bar">
+            <div class="audited-url-wrap">
+              <span class="eyebrow">Audited Target</span>
+              <a
+                id="result-url"
+                class="audited-url"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+              ></a>
+            </div>
+            <span id="result-timestamp" class="timestamp-tag"></span>
+          </div>
+
+          <div id="skipped-card" class="card skipped-card" hidden>
+            <h3>Audit Skipped Safely</h3>
+            <p id="skipped-reason"></p>
+          </div>
+
+          <div id="full-results">
+            <div class="hero-scores-grid">
+              <article class="card ui-score-card">
+                <div class="ui-score-top">
+                  <div>
+                    <span class="metric-label">Customer Attraction &amp; UI Score</span>
+                    <div class="ui-score-number-row">
+                      <strong id="ui-score-value" class="ui-score-number">—</strong>
+                      <span class="ui-score-denom">/ 100</span>
+                    </div>
+                  </div>
+                  <span id="ui-score-badge" class="badge badge-lg badge-sky">—</span>
+                </div>
+                <div class="score-bar-track" aria-hidden="true">
+                  <div id="ui-score-bar" class="score-bar-fill"></div>
+                </div>
+                <p id="ui-score-summary" class="metric-sub">
+                  Scored across hero clarity, CTAs, modern design, images, navigation &amp; trust.
+                </p>
+              </article>
+
+              <article class="card pagespeed-card">
+                <div class="panel-header panel-header-tight">
+                  <span class="metric-label metric-label-inline">Mobile PageSpeed Scores</span>
+                  <span id="psi-source-badge" class="badge badge-sky">—</span>
+                </div>
+                <div class="psi-grid">
+                  <div class="psi-tile">
+                    <span class="psi-label">Performance</span>
+                    <strong id="psi-perf" class="psi-value">—</strong>
+                  </div>
+                  <div class="psi-tile">
+                    <span class="psi-label">Accessibility</span>
+                    <strong id="psi-a11y" class="psi-value">—</strong>
+                  </div>
+                  <div class="psi-tile">
+                    <span class="psi-label">SEO</span>
+                    <strong id="psi-seo" class="psi-value">—</strong>
+                  </div>
+                </div>
+                <p id="psi-note" class="metric-sub">
+                  Optional check via public Google PageSpeed Insights API.
+                </p>
+              </article>
+            </div>
+
+            <div class="metrics-grid">
+              <article class="card metric-card">
+                <span class="metric-label">Load Time</span>
+                <div class="metric-value-row">
+                  <strong id="metric-load-time" class="metric-value">—</strong>
+                  <span id="metric-load-badge" class="badge">—</span>
+                </div>
+                <p id="metric-http-status" class="metric-sub">HTTP status —</p>
+              </article>
+
+              <article class="card metric-card">
+                <span class="metric-label">Total Issues</span>
+                <div class="metric-value-row">
+                  <strong id="metric-issue-count" class="metric-value">0</strong>
+                  <span id="metric-issue-badge" class="badge">—</span>
+                </div>
+                <p id="metric-checks-summary" class="metric-sub">UI + Technical hygiene</p>
+              </article>
+
+              <article class="card metric-card">
+                <span class="metric-label">Robots.txt Status</span>
+                <div class="metric-value-row">
+                  <strong id="metric-robots-status" class="metric-value">—</strong>
+                  <span id="metric-robots-badge" class="badge">—</span>
+                </div>
+                <p id="metric-robots-rule" class="metric-sub">—</p>
+              </article>
+            </div>
+
+            <div class="breakdown-grid">
+              <article class="card panel-card">
+                <div class="panel-header">
+                  <h3>Design &amp; Conversion Checks</h3>
+                  <span id="design-checks-chip" class="badge badge-sky">6 Checks</span>
+                </div>
+                <ul id="design-checks-list" class="checks-list"></ul>
+              </article>
+
+              <article class="card panel-card">
+                <div class="panel-header">
+                  <h3>Technical Checks</h3>
+                  <span id="tech-checks-chip" class="badge badge-sky">6 Checks</span>
+                </div>
+                <ul id="tech-checks-list" class="checks-list"></ul>
+              </article>
+            </div>
+
+            <div class="details-grid">
+              <article class="card panel-card">
+                <div class="panel-header">
+                  <h3>UI / Customer Attraction Issues</h3>
+                  <span id="design-issues-chip" class="badge badge-sky">0</span>
+                </div>
+                <div id="design-issues-list" class="issues-list"></div>
+
+                <div class="checks-divider"></div>
+
+                <div class="panel-header">
+                  <h3>Technical Hygiene Issues</h3>
+                  <span id="tech-issues-chip" class="badge badge-sky">0</span>
+                </div>
+                <div id="tech-issues-list" class="issues-list"></div>
+              </article>
+
+              <article class="card panel-card email-card">
+                <div class="panel-header">
+                  <h3>Draft Outreach Email</h3>
+                  <button id="copy-email-btn" type="button" class="btn btn-small btn-secondary">
+                    Copy Draft
+                  </button>
+                </div>
+                <p class="email-helper">
+                  Customer-focused note leading with the highest-impact design and conversion wins
+                  (zero fear-mongering).
+                </p>
+                <label for="outreach-email" class="sr-only">Draft outreach email text</label>
+                <textarea
+                  id="outreach-email"
+                  class="email-textarea"
+                  readonly
+                  rows="16"
+                ></textarea>
+                <p id="copy-feedback" class="copy-feedback" role="status" aria-live="polite"></p>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- n8n Agent Lead Cards Section -->
+        <section id="leads-section" class="leads-section" aria-label="Discovered and batch audited leads" hidden>
+          <div class="audited-bar leads-bar">
+            <div class="audited-url-wrap">
+              <span class="eyebrow">n8n Lead Results</span>
+              <strong id="leads-summary-label" class="leads-summary-label">0 leads</strong>
+              <span id="leads-sort-note" class="timestamp-tag">Sorted weakest UI score first</span>
+            </div>
+            <div class="leads-actions">
+              <button id="save-leads-history-btn" type="button" class="btn btn-small btn-secondary">
+                Save to History
+              </button>
+              <button id="export-csv-btn" type="button" class="btn btn-small btn-primary">
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          <div id="leads-empty" class="card empty-state" hidden>
+            No matching public business websites were returned for this query. Try a broader niche
+            or another city.
+          </div>
+
+          <div id="leads-grid" class="leads-grid"></div>
+        </section>
+
+        <!-- Local History -->
+        <section class="card history-card" aria-labelledby="history-heading">
+          <div class="panel-header">
+            <div>
+              <h2 id="history-heading" class="history-title">Recent Audits</h2>
+              <p class="history-sub">Stored locally in your browser (last 15 checks &amp; batches)</p>
+            </div>
+            <button id="clear-history-btn" type="button" class="btn btn-small btn-ghost" hidden>
+              Clear History
+            </button>
+          </div>
+          <div id="history-empty" class="empty-state">
+            No sites audited yet. Run a single audit or launch the n8n Auto-Find / Batch Agent above.
+          </div>
+          <ul id="history-list" class="history-list" hidden></ul>
+        </section>
+      </main>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,1348 @@
+{
+  "name": "SiteCheck Auto-Discovery & Batch Auditor Agent",
+  "description": "Autonomous passive website auditor supporting OpenStreetMap auto-discovery and manual batch URLs. Enforces robots.txt checks, 2-second rate limiting, single GET per site, zero PII scraping, UI/UX scoring (0-100), and customer-focused outreach drafts sorte",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sitecheck-agent",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "bf033a30-7ec9-498f-886d-d0e3aad2cb07",
+      "name": "SiteCheck Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input && typeof input.body === 'object' && input.body !== null ? input.body : (input || {});\nconst triggerSource = input && input.triggerSource === 'schedule' ? 'schedule' : 'webhook';\n\nfunction parseUrlParts(raw) {\n  if (typeof raw !== 'string') return null;\n  let value = raw.trim().split(/[;\\s,]+/)[0];\n  if (!value) return null;\n  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\//.test(value)) {\n    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return null;\n    value = 'https://' + value;\n  }\n  const m = value.match(/^(https?):\\/\\/([^\\/?#]+)([^#]*)/i);\n  if (!m) return null;\n  const protocol = m[1].toLowerCase();\n  const authority = m[2];\n  const rest = m[3] || '/';\n  if (authority.includes('@')) return null;\n  const hostPort = authority.toLowerCase();\n  const hostname = hostPort.replace(/:\\d+$/, '');\n  if (!hostname || !hostname.includes('.')) return null;\n  if (hostname === 'localhost' || /\\.local$|\\.internal$/.test(hostname)) return null;\n  if (/^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.|172\\.(1[6-9]|2\\d|3[01])\\.)/.test(hostname)) return null;\n  const path = rest.startsWith('/') ? rest : '/' + rest;\n  const origin = protocol + '://' + hostPort;\n  return {\n    url: origin + path,\n    origin,\n    hostname: hostname.replace(/^www\\./, ''),\n    path,\n  };\n}\n\nconst rawUrls = Array.isArray(body.urls) ? body.urls : [];\nif (rawUrls.length > 0) {\n  const seen = new Set();\n  const cleanUrls = [];\n  for (const candidate of rawUrls) {\n    const norm = parseUrlParts(candidate);\n    if (!norm) continue;\n    const key = norm.url.toLowerCase().replace(/\\/$/, '');\n    if (seen.has(key)) continue;\n    seen.add(key);\n    cleanUrls.push(norm);\n    if (cleanUrls.length >= 10) break;\n  }\n  if (cleanUrls.length === 0) {\n    return [{ json: { valid: false, triggerSource, error: 'No valid public http(s) URLs found in urls array.' } }];\n  }\n  return [{\n    json: {\n      valid: true,\n      triggerSource,\n      mode: 'batch',\n      urls: cleanUrls,\n      limit: cleanUrls.length,\n    }\n  }];\n}\n\nconst niche = typeof body.niche === 'string' ? body.niche.trim() : '';\nconst city = typeof body.city === 'string' ? body.city.trim() : '';\nconst parsedLimit = Number(body.limit);\nconst limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(10, Math.floor(parsedLimit)) : 5;\n\nif (!niche || !city) {\n  return [{\n    json: {\n      valid: false,\n      triggerSource,\n      error: 'Provide either a non-empty \"urls\" array (max 10) OR both \"niche\" and \"city\" for Auto-Discovery.'\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    valid: true,\n    triggerSource,\n    mode: 'discover',\n    niche,\n    city,\n    limit,\n  }\n}];"
+      },
+      "id": "92cc4c47-f598-458a-bd56-0b02ee315df9",
+      "name": "Normalize Request Mode",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "643b159f-7f5f-4391-8348-63801dcb1ebc",
+      "name": "Is Request Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        448,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "batch",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e91a7465-0bc0-48d1-87b8-e77baba8463e",
+      "name": "Is Manual Batch Mode",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst list = Array.isArray(data.urls) ? data.urls : [];\nreturn list.slice(0, 10).map((entry) => ({\n  json: {\n    businessName: entry.hostname || entry.url,\n    url: entry.url,\n    origin: entry.origin,\n    path: entry.path || '/',\n    mode: 'batch',\n    source: 'manual',\n    hasTarget: true,\n  }\n}));"
+      },
+      "id": "12885b49-ed84-41fb-8ff6-36ace0e91b4f",
+      "name": "Prepare Manual Targets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "44442c5b-9314-4bc5-8915-adc85c898c77",
+      "name": "Loop Over Sites",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2064,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://nominatim.openstreetmap.org/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.city }}"
+            },
+            {
+              "name": "format",
+              "value": "json"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "SafePublicSiteAuditor/1.0 (+passive-design-check)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "89985f03-283d-471b-af6a-ceb83dc02756",
+      "name": "Lookup City Bounds",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        896,
+        432
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Normalize Request Mode').first().json;\nconst items = $input.all();\nconst geo = items.length > 0 ? items[0].json : null;\n\nif (!geo || (!Array.isArray(geo.boundingbox) && (geo.lat === undefined || geo.lon === undefined))) {\n  return [{ json: { foundCity: false, overpassQuery: '', city: req.city, niche: req.niche, limit: req.limit, searchPattern: '' } }];\n}\n\nlet south, north, west, east;\nif (Array.isArray(geo.boundingbox) && geo.boundingbox.length === 4) {\n  south = Number(geo.boundingbox[0]);\n  north = Number(geo.boundingbox[1]);\n  west = Number(geo.boundingbox[2]);\n  east = Number(geo.boundingbox[3]);\n}\n\n// If bbox is missing or huge (> 0.8 deg ~ 90km), fall back to a ~15km box around city lat,lon.\nconst latSpan = Number.isFinite(north - south) ? Math.abs(north - south) : 99;\nconst lonSpan = Number.isFinite(east - west) ? Math.abs(east - west) : 99;\nif (!Number.isFinite(south) || latSpan > 0.8 || lonSpan > 0.8) {\n  const lat = Number(geo.lat);\n  const lon = Number(geo.lon);\n  if (Number.isFinite(lat) && Number.isFinite(lon)) {\n    const delta = 0.14; // ~15 km radius\n    south = lat - delta;\n    north = lat + delta;\n    west = lon - delta;\n    east = lon + delta;\n  }\n}\n\nconst bbox = [south.toFixed(6), west.toFixed(6), north.toFixed(6), east.toFixed(6)].join(',');\n\nconst rawNiche = String(req.niche || '').toLowerCase().replace(/[^a-z0-9\\s_-]/g, ' ').trim();\n\n// Smart niche synonym mapping to match real OpenStreetMap tag values\nconst SYNONYM_GROUPS = [\n  { match: /\\b(gym|gyms|fitness|workout|crossfit|health\\s*club)\\b/i, tags: ['fitness_centre', 'sports_centre', 'gym', 'fitness', 'health_club'] },\n  { match: /\\b(dental|dentist|dentists|orthodont|tooth|teeth)\\b/i, tags: ['dentist', 'dental', 'clinic'] },\n  { match: /\\b(cafe|cafes|coffee|espresso|roaster|bakery)\\b/i, tags: ['cafe', 'coffee_shop', 'restaurant', 'bakery'] },\n  { match: /\\b(clinic|clinics|doctor|doctors|hospital|medical|healthcare|physician)\\b/i, tags: ['clinic', 'doctors', 'hospital', 'healthcare'] },\n  { match: /\\b(salon|salons|spa|spas|hair|barber|beauty|parlour|parlor)\\b/i, tags: ['hairdresser', 'beauty', 'spa', 'salon'] },\n];\n\nconst patternSet = new Set();\nfor (const group of SYNONYM_GROUPS) {\n  if (group.match.test(rawNiche)) {\n    for (const t of group.tags) patternSet.add(t);\n  }\n}\n\nconst userTokens = rawNiche.split(/\\s+/).filter((t) => t.length >= 2);\nfor (const tok of userTokens) {\n  patternSet.add(tok);\n}\n\nconst pattern = patternSet.size > 0 ? Array.from(patternSet).join('|') : 'business';\n\nconst query = [\n  '[out:json][timeout:25];',\n  '(',\n  '  nwr[\"leisure\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"leisure\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"amenity\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"amenity\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"healthcare\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"healthcare\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"shop\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"shop\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"office\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"office\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"sport\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"sport\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  '  nwr[\"name\"~\"' + pattern + '\",i][\"website\"](' + bbox + ');',\n  '  nwr[\"name\"~\"' + pattern + '\",i][\"contact:website\"](' + bbox + ');',\n  ');',\n  'out tags center 80;',\n].join('\\n');\n\nreturn [{\n  json: {\n    foundCity: true,\n    overpassQuery: query,\n    searchPattern: pattern,\n    bbox,\n    city: req.city,\n    niche: req.niche,\n    limit: req.limit,\n  }\n}];"
+      },
+      "id": "a9126cb4-3d94-4f56-a883-d773deb04483",
+      "name": "Build Overpass Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://overpass-api.de/api/interpreter",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "SafePublicSiteAuditor/1.0 (+passive-design-check)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "text/plain",
+        "body": "={{ $json.overpassQuery }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 25000
+        }
+      },
+      "id": "bfa3c131-3c56-4391-b41a-489a3bd51f8e",
+      "name": "Query Overpass Businesses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        336
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Build Overpass Query').first().json;\nconst limit = Math.min(10, Math.max(1, Number(meta.limit) || 5));\nconst response = $input.first().json || {};\nconst elements = Array.isArray(response.elements) ? response.elements : [];\n\nconst SOCIAL_BLOCKLIST = [\n  'instagram.com',\n  'facebook.com',\n  'fb.com',\n  'fb.me',\n  'whatsapp.com',\n  'wa.me',\n  'youtube.com',\n  'youtu.be',\n  'linkedin.com',\n  't.me',\n  'telegram.me',\n  'twitter.com',\n  'x.com',\n  'tiktok.com',\n  'pinterest.com',\n];\n\nconst GENERIC_EMAIL_RE = /^(info|contact|hello|sales|support|admin)@[a-z0-9.-]+\\.[a-z]{2,12}$/i;\nconst BAD_EMAIL_DOMAIN_RE = /(example\\.com|sentry\\.io|wixpress\\.com|wordpress\\.org|\\.(png|jpg|jpeg|gif|svg|webp|css|js))$/i;\n\nfunction extractGenericEmail(raw) {\n  if (typeof raw !== 'string') return null;\n  const parts = raw.split(/[;,\\s]+/);\n  for (const part of parts) {\n    const clean = part.replace(/^mailto:/i, '').split('?')[0].trim().toLowerCase();\n    if (GENERIC_EMAIL_RE.test(clean) && !BAD_EMAIL_DOMAIN_RE.test(clean)) {\n      return clean;\n    }\n  }\n  return null;\n}\n\nfunction isSocialHost(host) {\n  const h = host.toLowerCase();\n  return SOCIAL_BLOCKLIST.some((d) => h === d || h.endsWith('.' + d));\n}\n\nfunction parseUrlParts(raw) {\n  if (typeof raw !== 'string') return null;\n  let value = raw.trim().split(/[;\\s,]+/)[0];\n  if (!value) return null;\n  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\//.test(value)) {\n    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return null;\n    value = 'https://' + value;\n  }\n  const m = value.match(/^(https?):\\/\\/([^\\/?#]+)([^#]*)/i);\n  if (!m) return null;\n  const protocol = m[1].toLowerCase();\n  const authority = m[2];\n  const rest = m[3] || '/';\n  if (authority.includes('@')) return null;\n  const hostPort = authority.toLowerCase();\n  const hostname = hostPort.replace(/:\\d+$/, '');\n  if (!hostname || !hostname.includes('.')) return null;\n  if (hostname === 'localhost' || /\\.local$|\\.internal$/.test(hostname)) return null;\n  if (/^(127\\.|10\\.|192\\.168\\.|169\\.254\\.|0\\.|172\\.(1[6-9]|2\\d|3[01])\\.)/.test(hostname)) return null;\n  if (isSocialHost(hostname)) return null;\n  const path = rest.startsWith('/') ? rest : '/' + rest;\n  const origin = protocol + '://' + hostPort;\n  return {\n    url: origin + path,\n    origin,\n    hostname: hostname.replace(/^www\\./, ''),\n    path,\n  };\n}\n\nconst seen = new Set();\nconst leads = [];\n\nfor (const el of elements) {\n  const tags = el && typeof el.tags === 'object' ? el.tags : null;\n  if (!tags) continue;\n  const rawWebsite = tags.website || tags['contact:website'] || '';\n  const norm = parseUrlParts(rawWebsite);\n  if (!norm) continue;\n  const key = norm.origin.toLowerCase();\n  if (seen.has(key)) continue;\n  seen.add(key);\n\n  // Only keep generic role-based business emails from OSM (never personal emails or phone numbers).\n  const osmEmail = extractGenericEmail(tags.email || tags['contact:email'] || '');\n  const businessName = (typeof tags.name === 'string' && tags.name.trim()) ? tags.name.trim() : norm.hostname;\n  leads.push({\n    json: {\n      businessName,\n      url: norm.url,\n      origin: norm.origin,\n      path: norm.path,\n      osmEmail,\n      mode: 'discover',\n      source: 'openstreetmap',\n      hasTarget: true,\n    }\n  });\n  if (leads.length >= limit) break;\n}\n\nif (leads.length === 0) {\n  return [{ json: { hasTarget: false, emptyMessage: 'No public business websites found in OpenStreetMap for that niche and city.' } }];\n}\n\nreturn leads;"
+      },
+      "id": "e37bbccb-1757-4c35-a8a9-a2892b3137aa",
+      "name": "Filter Discovered Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasTarget }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8c18c3e8-2b7d-4f2d-9341-4b8bcaed59d2",
+      "name": "Has Discovered Leads",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1792,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ [] }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "2da1b71c-7043-4e34-b78a-e0e41f2d62d0",
+      "name": "Respond Empty Leads",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2176,
+        288
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: \"upstream_error\", message: \"OpenStreetMap Nominatim city lookup failed or timed out.\" } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "e0a75775-2288-4061-b5cd-0127cb18894a",
+      "name": "Respond 502 Nominatim Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        528
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: \"upstream_error\", message: \"OpenStreetMap Overpass query failed or timed out.\" } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "a4258e23-d802-4e55-89f3-1e83bc8183b6",
+      "name": "Respond 502 Overpass Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        432
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: \"validation_error\", message: $json.error || \"Invalid request payload.\" } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "8bd2deb8-4b67-4538-93a9-71a6e5499832",
+      "name": "Respond 400 Bad Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const collected = [];\nconst seen = new Set();\n\nfunction gatherFromNode(nodeName) {\n  for (let r = 0; r < 20; r++) {\n    let runItems;\n    try {\n      runItems = $(nodeName).all(0, r);\n    } catch (e) {\n      break;\n    }\n    if (!Array.isArray(runItems) || runItems.length === 0) break;\n    for (const item of runItems) {\n      const row = item && item.json ? item.json : null;\n      if (!row || !row.url) continue;\n      if (seen.has(row.url)) continue;\n      seen.add(row.url);\n      collected.push(row);\n    }\n  }\n}\n\ngatherFromNode('Audit & Score Site');\ngatherFromNode('Record Robots Skip');\ngatherFromNode('Record Robots Error');\ngatherFromNode('Record Fetch Error');\n\nif (collected.length === 0) {\n  for (const item of $input.all()) {\n    const row = item && item.json ? item.json : null;\n    if (row && row.url && !seen.has(row.url)) {\n      seen.add(row.url);\n      collected.push(row);\n    }\n  }\n}\n\ncollected.sort((a, b) => {\n  if (a.skipped && !b.skipped) return 1;\n  if (!a.skipped && b.skipped) return -1;\n  if (a.skipped && b.skipped) return 0;\n  return (Number(a.uiScore) || 0) - (Number(b.uiScore) || 0);\n});\n\nreturn collected.map((row) => {\n  const hostMatch = String(row.url || '').match(/^https?:\\/\\/([^\\/?#]+)/i);\n  const derivedDomain = hostMatch ? hostMatch[1].toLowerCase().replace(/^www\\./, '').replace(/:\\d+$/, '') : '';\n  return {\n    json: {\n      businessName: row.businessName || row.url,\n      domain: row.domain || derivedDomain,\n      businessEmail: row.businessEmail || null,\n      url: row.url,\n      skipped: Boolean(row.skipped),\n      reason: row.reason || null,\n      loadTimeMs: row.loadTimeMs ?? null,\n      uiScore: row.uiScore ?? null,\n      uiGrade: row.uiGrade ?? null,\n      technicalIssues: Array.isArray(row.technicalIssues) ? row.technicalIssues : [],\n      designIssues: Array.isArray(row.designIssues) ? row.designIssues : [],\n      outreachEmail: row.outreachEmail || null,\n    }\n  };\n});"
+      },
+      "id": "52ff9d6c-28ba-464d-99e4-4d2311c4fa49",
+      "name": "Sort Leads by UI Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2544,
+        48
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "b9cc5bb3-ace6-412c-ba7d-e2c09aaa5ab9",
+      "name": "Respond Audited Leads",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2768,
+        48
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "481d4b52-fa1c-4a5b-9eaf-db0f37107934",
+      "name": "Wait 2 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.3,
+      "position": [
+        2288,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.origin + \"/robots.txt\" }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "SafePublicSiteAuditor/1.0 (+passive-design-check)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/plain, */*;q=0.1"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "f5dbe389-6af4-4cf2-8eab-397ea085170e",
+      "name": "Fetch Robots.txt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2512,
+        368
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const target = $('Wait 2 Seconds').item.json;\nconst res = $input.item.json || {};\nconst statusCode = Number(res.statusCode || 0);\nconst rawBody = typeof res.body === 'string' ? res.body : (typeof res.data === 'string' ? res.data : '');\n\nfunction parseRobots(text, targetPath) {\n  const lines = String(text || '').split(/\\r?\\n/);\n  const groups = [];\n  let current = null;\n  let lastField = null;\n\n  for (const rawLine of lines) {\n    const hash = rawLine.indexOf('#');\n    const line = (hash === -1 ? rawLine : rawLine.slice(0, hash)).trim();\n    if (!line) continue;\n    const colon = line.indexOf(':');\n    if (colon === -1) continue;\n    const field = line.slice(0, colon).trim().toLowerCase();\n    const value = line.slice(colon + 1).trim();\n\n    if (field === 'user-agent') {\n      if (!current || lastField !== 'user-agent') {\n        current = { agents: [], allows: [], disallows: [] };\n        groups.push(current);\n      }\n      if (value) current.agents.push(value.toLowerCase());\n      lastField = 'user-agent';\n    } else if (field === 'disallow' && current) {\n      current.disallows.push(value);\n      lastField = 'disallow';\n    } else if (field === 'allow' && current) {\n      current.allows.push(value);\n      lastField = 'allow';\n    } else {\n      lastField = field;\n    }\n  }\n\n  const wildcardGroups = groups.filter((g) => g.agents.includes('*'));\n  if (wildcardGroups.some((g) => g.disallows.some((d) => d === '/'))) {\n    return { allowed: false, rule: 'Disallow: / for User-agent: *', reason: 'Blocked by robots.txt' };\n  }\n\n  const uaToken = 'safepublicsiteauditor';\n  const specificGroups = groups.filter((g) => g.agents.some((a) => a !== '*' && uaToken.startsWith(a)));\n  if (specificGroups.some((g) => g.disallows.some((d) => d === '/'))) {\n    return { allowed: false, rule: 'Disallow: / for SafePublicSiteAuditor', reason: 'Blocked by robots.txt' };\n  }\n\n  const active = specificGroups.length > 0 ? specificGroups : wildcardGroups;\n  const rules = [];\n  for (const g of active) {\n    for (const d of g.disallows) if (d) rules.push({ type: 'disallow', pattern: d });\n    for (const a of g.allows) if (a) rules.push({ type: 'allow', pattern: a });\n  }\n\n  let best = null;\n  for (const r of rules) {\n    const endAnchored = r.pattern.endsWith('$');\n    const clean = endAnchored ? r.pattern.slice(0, -1) : r.pattern;\n    const escaped = clean.replace(/[.+?^(){}|[\\]\\\\$]/g, '\\\\$&').replace(/\\*/g, '.*');\n    const re = new RegExp('^' + escaped + (endAnchored ? '$' : ''));\n    if (re.test(targetPath)) {\n      if (!best || r.pattern.length > best.pattern.length || (r.pattern.length === best.pattern.length && r.type === 'allow')) {\n        best = r;\n      }\n    }\n  }\n\n  if (best && best.type === 'disallow') {\n    return { allowed: false, rule: 'Disallow: ' + best.pattern, reason: 'Blocked by robots.txt' };\n  }\n\n  return { allowed: true, rule: best ? 'Allow: ' + best.pattern : 'No Disallow: / rule for *', reason: null };\n}\n\nlet decision;\nif (statusCode === 404 || statusCode === 410) {\n  decision = { allowed: true, rule: 'No robots.txt found (HTTP ' + statusCode + ')', reason: null };\n} else if (statusCode >= 200 && statusCode < 300) {\n  decision = parseRobots(rawBody, target.path || '/');\n} else {\n  decision = { allowed: true, rule: 'robots.txt returned HTTP ' + (statusCode || 'unknown'), reason: null };\n}\n\nreturn {\n  json: {\n    ...target,\n    robotsStatus: statusCode || null,\n    robotsAllowed: decision.allowed,\n    robotsRule: decision.rule,\n    skipReason: decision.reason,\n  }\n};"
+      },
+      "id": "36b79058-9776-487f-bba0-38d557eb1a0d",
+      "name": "Check Robots Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2736,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.robotsAllowed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "93c27c9e-43e2-4a55-a557-e48daa5bc0c6",
+      "name": "Is Allowed by Robots",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2960,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {\n  json: {\n    ...$input.item.json,\n    startedAtMs: Date.now(),\n  }\n};"
+      },
+      "id": "ce87e356-9f7a-4b14-8443-759f83a8f96d",
+      "name": "Record Fetch Start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3184,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "SafePublicSiteAuditor/1.0 (+passive-design-check)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"
+            }
+          ]
+        },
+        "options": {
+          "lowercaseHeaders": true,
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "8c4b7ff2-f57c-49bb-a6ed-d555bde9a6d4",
+      "name": "Fetch Public Homepage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3408,
+        176
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "let target = {};\ntry { target = $('Record Fetch Start').item.json || {}; } catch (e) { target = $('Record Fetch Start').last().json || {}; }\nconst res = $input.item.json || {};\nconst loadTimeMs = Math.max(0, Date.now() - Number(target.startedAtMs || Date.now()));\nconst statusCode = Number(res.statusCode || 0);\nconst headers = (res.headers && typeof res.headers === 'object') ? res.headers : {};\nconst lowerHeaders = {};\nfor (const [k, v] of Object.entries(headers)) {\n  lowerHeaders[String(k).toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);\n}\n\nconst hostMatch = String(target.url || '').match(/^https?:\\/\\/([^\\/?#]+)/i);\nconst hostname = hostMatch ? hostMatch[1].toLowerCase().replace(/^www\\./, '').replace(/:\\d+$/, '') : '';\nconst businessLabel = target.businessName || hostname || target.url;\n\nif (statusCode >= 400 || statusCode === 0) {\n  return {\n    json: {\n      businessName: businessLabel,\n      domain: hostname,\n      businessEmail: null,\n      url: target.url || null,\n      httpStatus: statusCode || null,\n      skipped: true,\n      reason: statusCode ? ('Homepage returned HTTP ' + statusCode + ' (blocked or unavailable)') : 'No HTTP status received',\n      loadTimeMs,\n      uiScore: null,\n      uiGrade: null,\n      technicalIssues: [],\n      designIssues: [],\n      outreachEmail: null,\n    }\n  };\n}\n\nconst rawHtml = typeof res.body === 'string' ? res.body : (typeof res.data === 'string' ? res.data : '');\nconst html = rawHtml.slice(0, 1500000);\nconst contentType = String(lowerHeaders['content-type'] || '').toLowerCase();\nconst isHtml = contentType.includes('text/html') || contentType.includes('application/xhtml+xml') || /<html\\b|<head\\b|<!doctype\\s+html/i.test(html);\nconst finalUrl = String(res.url || target.url || '');\nconst isHttps = finalUrl.startsWith('https://') || String(target.url || '').startsWith('https://');\n\n// Strictly generic role-based business email extraction (NO personal names or phone numbers)\nconst GENERIC_EXACT_RE = /^(info|contact|hello|sales|support|admin)@[a-z0-9.-]+\\.[a-z]{2,12}$/i;\nconst GENERIC_SCAN_RE = /\\b((?:info|contact|hello|sales|support|admin)@[a-z0-9.-]+\\.[a-z]{2,12})\\b/gi;\nconst BAD_EMAIL_RE = /(example\\.com|sentry\\.io|wixpress\\.com|wordpress\\.org|\\.(png|jpg|jpeg|gif|svg|webp|css|js))$/i;\n\nlet businessEmail = null;\nif (typeof target.osmEmail === 'string' && GENERIC_EXACT_RE.test(target.osmEmail.trim()) && !BAD_EMAIL_RE.test(target.osmEmail.trim())) {\n  businessEmail = target.osmEmail.trim().toLowerCase();\n} else if (isHtml) {\n  const candidates = [];\n  const seenEmails = new Set();\n  let match;\n  while ((match = GENERIC_SCAN_RE.exec(html)) !== null) {\n    const email = match[1].toLowerCase();\n    if (BAD_EMAIL_RE.test(email) || seenEmails.has(email)) continue;\n    seenEmails.add(email);\n    candidates.push(email);\n    if (candidates.length >= 10) break;\n  }\n  if (candidates.length > 0) {\n    // Prefer an address on the business's own domain\n    const onDomain = hostname ? candidates.find((e) => e.endsWith('@' + hostname) || e.endsWith('.' + hostname)) : null;\n    businessEmail = onDomain || candidates[0];\n  }\n}\n\nfunction getAttr(tag, name) {\n  const re = new RegExp('(?:^|\\\\s)' + name + '\\\\s*=\\\\s*(?:\"([^\"]*)\"|\\'([^\\']*)\\'|([^\\\\s\"\\'=<>\\\\x60]+))', 'i');\n  const m = tag.match(re);\n  if (!m) return null;\n  return String(m[1] ?? m[2] ?? m[3] ?? '').trim();\n}\nfunction hasAttr(tag, name) {\n  return new RegExp('(?:^|\\\\s)' + name + '(?:\\\\s*=|\\\\s|/?>)', 'i').test(tag);\n}\nfunction stripNonMarkup(src) {\n  return src\n    .replace(/<!--[\\s\\S]*?-->/g, ' ')\n    .replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<noscript\\b[^>]*>[\\s\\S]*?<\\/noscript>/gi, ' ')\n    .replace(/<svg\\b[^>]*>[\\s\\S]*?<\\/svg>/gi, ' ');\n}\nfunction stripText(fragment) {\n  return fragment\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&[a-z0-9#]+;/gi, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\nfunction firstBlock(src, tag) {\n  const openRe = new RegExp('<' + tag + '\\\\b[^>]*>', 'i');\n  const open = openRe.exec(src);\n  if (!open) return null;\n  const start = open.index + open[0].length;\n  const tokRe = new RegExp('<(\\\\/?)' + tag + '\\\\b[^>]*>', 'gi');\n  tokRe.lastIndex = start;\n  let depth = 1;\n  let tok;\n  while ((tok = tokRe.exec(src)) !== null) {\n    if (tok[1] === '/') {\n      depth -= 1;\n      if (depth === 0) return src.slice(start, tok.index);\n    } else if (!tok[0].endsWith('/>')) {\n      depth += 1;\n    }\n  }\n  return src.slice(start, Math.min(src.length, start + 16000));\n}\n\nconst headMatch = html.match(/<head\\b[^>]*>([\\s\\S]*?)<\\/head>/i);\nconst headSlice = headMatch ? headMatch[1] : html.slice(0, 65536);\nconst metaTags = headSlice.match(/<meta\\b[^>]*>/gi) || [];\nconst linkTags = headSlice.match(/<link\\b[^>]*>/gi) || [];\n\nlet hasViewport = false;\nlet hasDescription = false;\nlet hasOgTitle = false;\nlet hasOgImage = false;\n\nfor (const tag of metaTags) {\n  const name = (getAttr(tag, 'name') || '').toLowerCase();\n  const prop = (getAttr(tag, 'property') || '').toLowerCase();\n  const content = (getAttr(tag, 'content') || '').trim();\n  if (!content) continue;\n  if (name === 'viewport') hasViewport = true;\n  if (name === 'description') hasDescription = true;\n  if (prop === 'og:title' || name === 'og:title') hasOgTitle = true;\n  if (prop === 'og:image' || name === 'og:image') hasOgImage = true;\n}\n\nlet hasFavicon = false;\nlet hasStylesheet = false;\nlet hasWebfontLink = false;\nfor (const tag of linkTags) {\n  const rel = (getAttr(tag, 'rel') || '').toLowerCase();\n  const href = (getAttr(tag, 'href') || '').toLowerCase();\n  if (/\\b(icon|apple-touch-icon|mask-icon)\\b/.test(rel) && href) hasFavicon = true;\n  if (/\\bstylesheet\\b/.test(rel) && href) hasStylesheet = true;\n  if (/fonts\\.googleapis\\.com|fonts\\.gstatic\\.com|use\\.typekit\\.net|fonts\\.bunny\\.net|fonts\\.cdnfonts\\.com/.test(href)) {\n    hasWebfontLink = true;\n  }\n  if (rel === 'preload' && (getAttr(tag, 'as') || '').toLowerCase() === 'font') hasWebfontLink = true;\n}\n\nconst hsts = lowerHeaders['strict-transport-security'] || '';\nconst xfo = lowerHeaders['x-frame-options'] || '';\nconst csp = lowerHeaders['content-security-policy'] || '';\n\nconst technicalIssues = [];\nif (!isHttps) technicalIssues.push('Missing HTTPS / SSL redirect');\nif (!hsts) technicalIssues.push('Missing Strict-Transport-Security (HSTS) header');\nif (!xfo && !csp) technicalIssues.push('Missing X-Frame-Options / Content-Security-Policy header');\nif (isHtml && !hasViewport) technicalIssues.push('Missing mobile <meta name=\"viewport\"> tag');\nif (isHtml && !hasDescription) technicalIssues.push('Missing <meta name=\"description\"> tag');\nif (loadTimeMs > 1500) technicalIssues.push('Slow initial response time (' + loadTimeMs + ' ms)');\n\nconst designIssues = [];\nlet uiScore = 0;\n\nif (isHtml) {\n  const inlineCss = (html.match(/<style\\b[^>]*>[\\s\\S]*?<\\/style>/gi) || []).join('\\n');\n  const markup = stripNonMarkup(html);\n  const bodyMatch = markup.match(/<body\\b[^>]*>([\\s\\S]*)<\\/body>/i);\n  const bodyMarkup = bodyMatch ? bodyMatch[1] : markup;\n\n  const h1Blocks = bodyMarkup.match(/<h1\\b[^>]*>[\\s\\S]*?<\\/h1>/gi) || [];\n  const h1Lengths = h1Blocks.map((b) => stripText(b).length).filter((l) => l > 0);\n  if (h1Lengths.length === 1 && h1Lengths[0] >= 12 && h1Lengths[0] <= 85) {\n    uiScore += 20;\n  } else if (h1Lengths.length === 0) {\n    designIssues.push('Missing main <h1> hero headline (visitors cannot instantly tell what you offer)');\n  } else {\n    uiScore += 11;\n    designIssues.push('Hero <h1> headline could be clearer (aim for 1 punchy headline, ~20-75 chars)');\n  }\n\n  const foldSlice = bodyMarkup.slice(0, 22000);\n  const ctaRe = /\\b(get\\s+started|contact(\\s+us)?|book(\\s+now)?|enquire|inquire|buy(\\s+now)?|shop(\\s+now)?|sign\\s*up|register|free\\s+trial|request(\\s+a)?\\s+demo|schedule(\\s+a)?\\s+call|get(\\s+a)?\\s+quote|invest(\\s+now)?|explore|learn\\s+more|call\\s+now|get\\s+in\\s+touch)\\b/i;\n  const clickable = foldSlice.match(/<(?:a|button)\\b[^>]*>[\\s\\S]*?<\\/(?:a|button)>/gi) || [];\n  let ctaCount = 0;\n  for (const el of clickable) {\n    const label = stripText(el).slice(0, 60);\n    if (label && ctaRe.test(label)) ctaCount += 1;\n  }\n  if (ctaCount >= 2) {\n    uiScore += 20;\n  } else if (ctaCount === 1) {\n    uiScore += 14;\n  } else {\n    uiScore += 2;\n    designIssues.push('No clear Call-to-Action button near the top (e.g., Book, Contact, Get Started)');\n  }\n\n  const inlineStyleCount = (markup.match(/\\sstyle\\s*=\\s*(?:\"[^\"]*\"|'[^']*')/gi) || []).length;\n  const deprecatedMatches = markup.match(/<(?:font|center|marquee|blink|big|strike|frameset|frame)\\b/gi) || [];\n  const tableMatches = bodyMarkup.match(/<table\\b[^>]*>/gi) || [];\n  const hasTableHead = /<th\\b|<thead\\b/i.test(bodyMarkup);\n  const layoutTableAttrs = tableMatches.filter((t) => /\\b(cellpadding|cellspacing|bgcolor)\\s*=/i.test(t)).length;\n  const suspectTableLayout = layoutTableAttrs > 0 || (tableMatches.length >= 3 && !hasTableHead);\n  const hasWebfonts = hasWebfontLink || /@font-face\\b/i.test(inlineCss);\n  const hasResponsiveCss = hasViewport && (hasStylesheet || /@media\\b|\\bdisplay\\s*:\\s*(?:flex|grid)\\b/i.test(inlineCss));\n\n  let modernPts = 20;\n  const modernNotes = [];\n  if (deprecatedMatches.length > 0) {\n    modernPts -= 8;\n    modernNotes.push('deprecated HTML tags (' + deprecatedMatches.length + ')');\n  }\n  if (suspectTableLayout) {\n    modernPts -= 6;\n    modernNotes.push('possible table-based layout');\n  }\n  if (inlineStyleCount > 25) {\n    modernPts -= 5;\n    modernNotes.push(inlineStyleCount + ' inline style= attributes');\n  } else if (inlineStyleCount > 10) {\n    modernPts -= 2;\n  }\n  if (!hasResponsiveCss) {\n    modernPts -= 4;\n    modernNotes.push('missing clear responsive CSS signals');\n  }\n  if (!hasWebfonts) {\n    modernPts -= 2;\n  }\n  modernPts = Math.max(0, modernPts);\n  uiScore += modernPts;\n  if (modernPts < 16 && modernNotes.length > 0) {\n    designIssues.push('Aging or cluttered styling: ' + modernNotes.join(', '));\n  }\n\n  const imgs = bodyMarkup.match(/<img\\b[^>]*>/gi) || [];\n  let missingAlt = 0;\n  let lazyCount = 0;\n  for (const img of imgs) {\n    if (!hasAttr(img, 'alt')) missingAlt += 1;\n    if ((getAttr(img, 'loading') || '').toLowerCase() === 'lazy') lazyCount += 1;\n  }\n  if (imgs.length === 0) {\n    uiScore += 10;\n  } else {\n    let imgPts = 15;\n    if (missingAlt > 0) imgPts -= Math.min(8, missingAlt * 2);\n    const expectedLazy = Math.max(0, imgs.length - 2);\n    const missingLazy = Math.max(0, expectedLazy - lazyCount);\n    if (expectedLazy >= 2 && lazyCount === 0) imgPts -= 5;\n    else if (missingLazy >= 3) imgPts -= 3;\n    imgPts = Math.max(0, imgPts);\n    uiScore += imgPts;\n    if (imgPts < 13) {\n      const parts = [];\n      if (missingAlt > 0) parts.push(missingAlt + '/' + imgs.length + ' images missing alt text');\n      if (expectedLazy >= 2 && lazyCount === 0) {\n        parts.push('no loading=\"lazy\" on lower-page images');\n      } else if (missingLazy >= 3) {\n        parts.push(missingLazy + ' lower-page images missing loading=\"lazy\"');\n      }\n      if (parts.length > 0) {\n        designIssues.push('Image polish needed: ' + parts.join(' and '));\n      }\n    }\n  }\n\n  const navBlock = firstBlock(bodyMarkup, 'nav') || firstBlock(bodyMarkup, 'header');\n  if (!navBlock) {\n    uiScore += 5;\n  } else {\n    const anchors = navBlock.match(/<a\\b[^>]*>[\\s\\S]*?<\\/a>/gi) || [];\n    let linkCount = 0;\n    for (const a of anchors) {\n      const txt = stripText(a);\n      if (txt && !/^skip\\s+to/i.test(txt)) linkCount += 1;\n    }\n    if (linkCount <= 7) {\n      uiScore += 10;\n    } else if (linkCount <= 9) {\n      uiScore += 7;\n      designIssues.push('Slightly crowded header menu (' + linkCount + ' links; ideal is <= 7)');\n    } else {\n      uiScore += 2;\n      designIssues.push('Cluttered header menu (' + linkCount + ' links overwhelm visitors)');\n    }\n  }\n\n  const footerBlock = firstBlock(bodyMarkup, 'footer');\n  const hasFooter = Boolean(footerBlock && stripText(footerBlock).length > 15);\n  let trustPts = 0;\n  const missingTrust = [];\n  if (hasOgTitle) trustPts += 4; else missingTrust.push('og:title');\n  if (hasOgImage) trustPts += 4; else missingTrust.push('og:image');\n  if (hasFavicon) trustPts += 3; else missingTrust.push('favicon');\n  if (hasFooter) trustPts += 4; else missingTrust.push('<footer>');\n  uiScore += trustPts;\n  if (missingTrust.length > 0) {\n    designIssues.push('Missing trust/social preview signals: ' + missingTrust.join(', '));\n  }\n}\n\nuiScore = Math.max(0, Math.min(100, Math.round(uiScore)));\nconst uiGrade = uiScore >= 80 ? 'Good' : (uiScore >= 55 ? 'Needs Polish' : 'Outdated');\n\nlet outreachEmail;\nif (designIssues.length === 0 && technicalIssues.length === 0) {\n  outreachEmail = 'Subject: Quick compliment on ' + hostname + '\\n\\nHi ' + businessLabel + ' team,\\n\\nI took a quick, passive look at your public homepage and it scored ' + uiScore + '/100 on our UI & visitor-experience check. Nice work keeping the site crisp, fast, and easy to navigate!\\n\\nBest,\\nAtharva';\n} else {\n  const topWins = designIssues.length > 0 ? designIssues.slice(0, 2) : technicalIssues.slice(0, 2);\n  const bullets = topWins.map((x) => '- ' + x).join('\\n');\n  const techNote = (designIssues.length > 0 && technicalIssues.length > 0)\n    ? '\\n\\nThere are also a couple of quick behind-the-scenes polish items (such as ' + technicalIssues[0].toLowerCase() + ').'\n    : '';\n  outreachEmail = 'Subject: Quick idea to help ' + hostname + ' win more visitors\\n\\nHi ' + businessLabel + \" team,\\n\\nI took a quick, passive look at \" + hostname + \" from a first-time visitor's perspective (no invasive scanning - just checking the public homepage). A couple of simple polish tweaks could help turn even more visitors into enquiries:\\n\\n\" + bullets + techNote + '\\n\\nIf helpful, I can share a short plain-English checklist your team can apply anytime - no pressure at all.\\n\\nBest,\\nAtharva';\n}\n\nreturn {\n  json: {\n    businessName: businessLabel,\n    domain: hostname,\n    businessEmail,\n    url: target.url,\n    httpStatus: statusCode || null,\n    skipped: false,\n    reason: null,\n    loadTimeMs,\n    uiScore,\n    uiGrade,\n    technicalIssues,\n    designIssues,\n    outreachEmail,\n  }\n};"
+      },
+      "id": "a34ca910-8b3d-4266-848f-9bde0016818d",
+      "name": "Audit & Score Site",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3632,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "let target = {};\ntry { target = $('Record Fetch Start').item.json || {}; } catch (e) { target = $('Record Fetch Start').last().json || {}; }\nreturn {\n  json: {\n    businessName: target.businessName || target.url || null,\n    url: target.url || null,\n    skipped: true,\n    reason: 'Homepage could not be reached safely (timeout or network error)',\n    loadTimeMs: null,\n    uiScore: null,\n    uiGrade: null,\n    technicalIssues: [],\n    designIssues: [],\n    outreachEmail: null,\n  }\n};"
+      },
+      "id": "b5ca2aac-79fa-4605-986c-ebb6da2426b9",
+      "name": "Record Fetch Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3632,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item.json || {};\nconst target = $('Wait 2 Seconds').item.json || item;\nreturn {\n  json: {\n    businessName: target.businessName || item.businessName || target.url || null,\n    url: target.url || item.url || null,\n    skipped: true,\n    reason: item.skipReason || 'Blocked by robots.txt',\n    loadTimeMs: null,\n    uiScore: null,\n    uiGrade: null,\n    technicalIssues: [],\n    designIssues: [],\n    outreachEmail: null,\n  }\n};"
+      },
+      "id": "9a830270-497d-49e4-a8b5-f506195c3ccf",
+      "name": "Record Robots Skip",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3184,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "let target = {};\ntry { target = $('Wait 2 Seconds').item.json || {}; } catch (e) { target = $('Wait 2 Seconds').last().json || {}; }\nreturn {\n  json: {\n    businessName: target.businessName || target.url || null,\n    url: target.url || null,\n    skipped: true,\n    reason: 'Could not retrieve robots.txt safely (timeout or network error)',\n    loadTimeMs: null,\n    uiScore: null,\n    uiGrade: null,\n    technicalIssues: [],\n    designIssues: [],\n    outreachEmail: null,\n  }\n};"
+      },
+      "id": "cda1c2f0-badb-4633-a3f6-11b9a6034a79",
+      "name": "Record Robots Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2736,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ Array.isArray($json.elements) && $json.elements.length > 0 }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": true
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "f2e3b5c5-fa86-4d81-893c-d1e1ee5c1bfb",
+      "name": "Has Primary Overpass Results",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1520,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://overpass.kumi.systems/api/interpreter",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "SafePublicSiteAuditor/1.0 (+passive-design-check)"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "text/plain",
+        "body": "={{ $('Build Overpass Query').first().json.overpassQuery }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 25000
+        }
+      },
+      "id": "f6b94252-9e3b-4321-b795-56779ea09c8b",
+      "name": "Query Overpass Mirror",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1520,
+        448
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "0637a2cd-ff7e-4cc0-b4c0-edf5b2ce84b0",
+      "name": "Daily 9 AM IST Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const niches = ['gym', 'dental clinic', 'cafe', 'salon'];\nconst cities = ['Mumbai', 'Pune'];\n// Compute current IST date so day rotation matches 9:00 AM Asia/Kolkata\nconst istNow = new Date(Date.now() + 5.5 * 3600 * 1000);\nconst yearStart = new Date(Date.UTC(istNow.getUTCFullYear(), 0, 1));\nconst dayOfYear = Math.floor((istNow.getTime() - yearStart.getTime()) / 86400000);\n\nconst schedule = [];\nfor (const city of cities) {\n  for (const niche of niches) {\n    schedule.push({ niche, city });\n  }\n}\n\nconst pick = schedule[dayOfYear % schedule.length];\nreturn [{\n  json: {\n    triggerSource: 'schedule',\n    body: {\n      niche: pick.niche,\n      city: pick.city,\n      limit: 5,\n    },\n  }\n}];"
+      },
+      "id": "f389f3f5-6b38-4125-b25b-fac4fdd4f378",
+      "name": "Pick Daily Niche & City",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        224
+      ],
+      "notes": "Rotates daily (IST) through gym, dental clinic, cafe, salon across Mumbai and Pune with limit=5."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $('Normalize Request Mode').first().json.triggerSource }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "webhook"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "f0477f53-261a-46db-9444-f9c97ac1b776",
+      "name": "Is Webhook Run",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2688,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sitecheckOutreachLog",
+          "cachedResultName": "sitecheckOutreachLog"
+        },
+        "returnAll": true
+      },
+      "id": "664fa0cb-f3bd-4965-8943-b4149b0bc13d",
+      "name": "Get Drafted Domains",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2768,
+        224
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const GENERIC_RE = /^(info|contact|hello|sales|support|admin)@[a-z0-9.-]+\\.[a-z]{2,12}$/i;\nconst leads = $('Sort Leads by UI Score').all().map((i) => i.json || {});\nconst existingRows = $input.all().map((i) => i.json || {});\n\nconst seenDomains = new Set();\nfor (const row of existingRows) {\n  if (typeof row.domain === 'string' && row.domain.trim()) {\n    seenDomains.add(row.domain.trim().toLowerCase());\n  }\n}\n\nconst candidates = [];\nfor (const lead of leads) {\n  if (lead.skipped) continue;\n  const score = Number(lead.uiScore);\n  if (!Number.isFinite(score) || score >= 75) continue;\n  const email = typeof lead.businessEmail === 'string' ? lead.businessEmail.trim().toLowerCase() : '';\n  if (!GENERIC_RE.test(email)) continue;\n  const domain = String(lead.domain || '').trim().toLowerCase();\n  if (!domain || seenDomains.has(domain)) continue;\n  seenDomains.add(domain);\n\n  const raw = String(lead.outreachEmail || '');\n  const lines = raw.split(/\\r?\\n/);\n  let subject = 'Quick idea to help ' + domain + ' win more visitors';\n  let body = raw;\n  if (lines[0] && /^subject:/i.test(lines[0])) {\n    subject = lines[0].replace(/^subject:\\s*/i, '').trim();\n    body = lines.slice(1).join('\\n').trim();\n  }\n\n  candidates.push({\n    json: {\n      domain,\n      businessName: lead.businessName || domain,\n      businessEmail: email,\n      uiScore: score,\n      emailSubject: subject,\n      emailBody: body,\n    }\n  });\n}\n\nreturn candidates;"
+      },
+      "id": "d6317400-1ff5-40ef-a49e-55f7e87d2625",
+      "name": "Filter Outreach Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2976,
+        224
+      ],
+      "notes": "Filters to skipped=false, uiScore<75, valid generic businessEmail, and domain not yet in sitecheckOutreachLog."
+    },
+    {
+      "parameters": {
+        "maxItems": 5
+      },
+      "id": "78b0d2e9-6857-455c-8b74-d91d85a22179",
+      "name": "Cap Daily Outreach (Max 5)",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        3200,
+        224
+      ],
+      "notes": "Safety cap: max 5 drafts/emails per day. Lower to 3 when switching Gmail node to Send a message."
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.emailSubject }}",
+        "message": "={{ $json.emailBody }}",
+        "options": {
+          "sendTo": "={{ $json.businessEmail }}"
+        }
+      },
+      "id": "98dff014-47aa-4d9c-be65-1b935ab6af5a",
+      "name": "Create Gmail Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.3,
+      "position": [
+        3424,
+        224
+      ],
+      "notes": "SAFE DRAFT MODE: Connect your Gmail OAuth2 credential here. Later, to auto-send instead of drafting, switch Resource to \"Message\" and Operation to \"Send\" (and keep Cap Daily Outreach at 3-5/day).",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_YOUR_GMAILOAUTH2_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "sitecheckOutreachLog",
+          "cachedResultName": "sitecheckOutreachLog"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "domain",
+              "id": "domain",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "businessName",
+              "id": "businessName",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "businessEmail",
+              "id": "businessEmail",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "uiScore",
+              "id": "uiScore",
+              "required": false,
+              "type": "number"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "status",
+              "id": "status",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "businessEmail": "={{ $('Cap Daily Outreach (Max 5)').item.json.businessEmail }}",
+            "businessName": "={{ $('Cap Daily Outreach (Max 5)').item.json.businessName }}",
+            "domain": "={{ $('Cap Daily Outreach (Max 5)').item.json.domain }}",
+            "status": "drafted",
+            "uiScore": "={{ $('Cap Daily Outreach (Max 5)').item.json.uiScore }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "7c67ff5b-b79a-4f6c-b8dc-2b834e0d3d87",
+      "name": "Log Drafted Domain",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3648,
+        224
+      ]
+    }
+  ],
+  "connections": {
+    "SiteCheck Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request Mode": {
+      "main": [
+        [
+          {
+            "node": "Is Request Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Request Valid": {
+      "main": [
+        [
+          {
+            "node": "Is Manual Batch Mode",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Bad Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Manual Batch Mode": {
+      "main": [
+        [
+          {
+            "node": "Prepare Manual Targets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lookup City Bounds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Manual Targets": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Sites": {
+      "main": [
+        [
+          {
+            "node": "Sort Leads by UI Score",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 2 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup City Bounds": {
+      "main": [
+        [
+          {
+            "node": "Build Overpass Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Nominatim Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Overpass Query": {
+      "main": [
+        [
+          {
+            "node": "Query Overpass Businesses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Discovered Leads": {
+      "main": [
+        [
+          {
+            "node": "Has Discovered Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Discovered Leads": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Empty Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 2 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Fetch Robots.txt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Robots.txt": {
+      "main": [
+        [
+          {
+            "node": "Check Robots Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Robots Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Robots Rules": {
+      "main": [
+        [
+          {
+            "node": "Is Allowed by Robots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Allowed by Robots": {
+      "main": [
+        [
+          {
+            "node": "Record Fetch Start",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Robots Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Fetch Start": {
+      "main": [
+        [
+          {
+            "node": "Fetch Public Homepage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Public Homepage": {
+      "main": [
+        [
+          {
+            "node": "Audit & Score Site",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Fetch Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit & Score Site": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Fetch Error": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Robots Skip": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Robots Error": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Overpass Businesses": {
+      "main": [
+        [
+          {
+            "node": "Has Primary Overpass Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query Overpass Mirror",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Primary Overpass Results": {
+      "main": [
+        [
+          {
+            "node": "Filter Discovered Leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Query Overpass Mirror",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Overpass Mirror": {
+      "main": [
+        [
+          {
+            "node": "Filter Discovered Leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Overpass Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 9 AM IST Trigger": {
+      "main": [
+        [
+          {
+            "node": "Pick Daily Niche & City",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Daily Niche & City": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request Mode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sort Leads by UI Score": {
+      "main": [
+        [
+          {
+            "node": "Is Webhook Run",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Drafted Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Webhook Run": {
+      "main": [
+        [
+          {
+            "node": "Respond Audited Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Drafted Domains": {
+      "main": [
+        [
+          {
+            "node": "Filter Outreach Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Outreach Candidates": {
+      "main": [
+        [
+          {
+            "node": "Cap Daily Outreach (Max 5)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cap Daily Outreach (Max 5)": {
+      "main": [
+        [
+          {
+            "node": "Create Gmail Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Gmail Draft": {
+      "main": [
+        [
+          {
+            "node": "Log Drafted Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "52e7e7df-77b2-4ee3-9373-081b2e39b9f3",
+      "name": "Passive Audit Loop",
+      "nodeNames": [
+        "Loop Over Sites",
+        "Wait 2 Seconds",
+        "Fetch Robots.txt",
+        "Record Robots Error",
+        "Check Robots Rules",
+        "Is Allowed by Robots",
+        "Record Robots Skip",
+        "Record Fetch Start",
+        "Fetch Public Homepage",
+        "Record Fetch Error",
+        "Audit & Score Site"
+      ],
+      "description": "Throttles 1 site every 2s, checks robots.txt first, runs 1 GET, scores UI & hygiene"
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "tags": [],
+  "pinData": {},
+  "meta": {
+    "sanitizedExport": true,
+    "note": "Connect your own Gmail OAuth2 credential (gmailOAuth2) and create the sitecheckOutreachLog Data Table before publishing."
+  }
+}
